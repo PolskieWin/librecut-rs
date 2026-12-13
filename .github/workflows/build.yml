@@ -1,0 +1,215 @@
+name: Build, Test & Verify LibreCut RS
+
+on:
+  push:
+    branches: [ "main" ]
+    tags: [ "v*" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  rust-and-shaders:
+    name: Rust Core Tests, SPIR-V Shaders & NDK Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust (host + arm64-v8a + x86_64 Android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - name: Run Rust Core Unit Tests
+        working-directory: rust-core
+        run: cargo test --verbose
+
+      - name: Install Android NDK 27.2.12479018
+        run: |
+          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> $GITHUB_ENV
+
+      - name: Compile Vulkan GLSL 450 Shaders to SPIR-V (glslc)
+        run: |
+          GLSLC="${ANDROID_NDK_HOME}/shader-tools/linux-x86_64/glslc"
+          mkdir -p app/src/main/assets/shaders/spirv
+          "$GLSLC" --target-env=vulkan1.1 shaders/vulkan/composite.comp -o app/src/main/assets/shaders/spirv/composite.comp.spv
+          "$GLSLC" --target-env=vulkan1.1 shaders/vulkan/transition.comp -o app/src/main/assets/shaders/spirv/transition.comp.spv
+          ls -lh app/src/main/assets/shaders/spirv/
+
+      - name: Install cargo-ndk & Build 16KB-Aligned Rust .so Libraries
+        run: |
+          cargo install cargo-ndk --locked
+          cd rust-core
+          cargo ndk -t arm64-v8a -t x86_64 -o ../app/src/main/jniLibs build --release
+          ls -lh ../app/src/main/jniLibs/*/liblibrecut_core.so
+
+      - name: Verify 16 KB ELF Page Alignment on Rust Native Libraries
+        run: |
+          for so in app/src/main/jniLibs/*/liblibrecut_core.so; do
+            echo "Checking ELF alignment for $so"
+            readelf -l "$so" | grep LOAD
+            readelf -l "$so" | grep LOAD | grep -q "0x4000" || { echo "ERROR: $so is NOT 16KB aligned!"; exit 1; }
+          done
+
+      - name: Upload Native Core & SPIR-V Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-native-and-spirv
+          path: |
+            app/src/main/jniLibs
+            app/src/main/assets/shaders/spirv
+
+  android-build-and-verify:
+    name: Android JVM Tests, Whisper CMake & Full/Lite Release APKs
+    needs: rust-and-shaders
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Rust Native & SPIR-V Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-native-and-spirv
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK Platform 37, Build-Tools 36, NDK 27 & CMake 3.22.1
+        run: |
+          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1" \
+            "platforms;android-37.0" \
+            "build-tools;36.0.0"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> $GITHUB_ENV
+
+      - name: Clone Pinned whisper.cpp v1.9.6 for Native Auto-Captions
+        run: |
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp.git native-whisper/whisper.cpp
+
+      - name: Fetch & SHA-256 Verify Offline AI Models for Full Flavor
+        run: |
+          mkdir -p app/src/full/assets/models
+          curl -fL "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin" \
+            -o app/src/full/assets/models/ggml-tiny-q5_1.bin
+          echo "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7  app/src/full/assets/models/ggml-tiny-q5_1.bin" | sha256sum -c -
+
+          curl -fL "https://huggingface.co/Xenova/modnet/resolve/main/onnx/model_quantized.onnx" \
+            -o app/src/full/assets/models/person_cutout_modnet.onnx
+          echo "92e49898c3e05a6d7a944fc67a8cb87c4aad754ffb6ebd949528c7d1105fee3a  app/src/full/assets/models/person_cutout_modnet.onnx" | sha256sum -c -
+          ls -lh app/src/full/assets/models/
+
+      - name: Run Android JVM Unit Tests & Compile Instrumentation Tests
+        run: ./gradlew testFullDebugUnitTest testLiteDebugUnitTest compileFullDebugAndroidTestKotlin --no-daemon
+
+      - name: Build Full & Lite Release APKs (arm64-v8a)
+        run: ./gradlew assembleFullRelease assembleLiteRelease --no-daemon --stacktrace
+
+      - name: Verify APK Size Ceiling (<= 100MB), Zero INTERNET in Full, & 16KB ELF Alignment
+        run: |
+          AAPT2="${ANDROID_HOME}/build-tools/36.0.0/aapt2"
+          FULL_APK=$(ls app/build/outputs/apk/full/release/*.apk | head -n 1)
+          LITE_APK=$(ls app/build/outputs/apk/lite/release/*.apk | head -n 1)
+          ls -lh "$FULL_APK" "$LITE_APK"
+
+          # 1. Size ceiling: Full APK <= 100 MB (104857600 bytes)
+          FULL_BYTES=$(stat -c%s "$FULL_APK")
+          echo "Full APK size: $FULL_BYTES bytes"
+          if [ "$FULL_BYTES" -gt 104857600 ]; then
+            echo "ERROR: Full APK exceeds 100 MB ceiling ($FULL_BYTES bytes)"
+            exit 1
+          fi
+
+          # 2. Zero INTERNET permission in Full APK; INTERNET present in Lite APK
+          if "$AAPT2" dump permissions "$FULL_APK" | grep -q "android.permission.INTERNET"; then
+            echo "ERROR: Full APK must NOT declare INTERNET permission!"
+            exit 1
+          fi
+          "$AAPT2" dump permissions "$LITE_APK" | grep -q "android.permission.INTERNET" || {
+            echo "ERROR: Lite APK missing INTERNET permission for on-demand model downloads!"
+            exit 1
+          }
+
+          # 3. 16 KB ELF page alignment on our native .so libraries inside Full APK
+          mkdir -p /tmp/apk_check
+          unzip -o -j "$FULL_APK" "lib/arm64-v8a/liblibrecut_*.so" -d /tmp/apk_check
+          for so in /tmp/apk_check/*.so; do
+            echo "Checking APK packaged $so"
+            readelf -l "$so" | grep LOAD | grep -q "0x4000" || {
+              echo "ERROR: Packaged $so is NOT 16KB aligned!"
+              exit 1
+            }
+          done
+
+      - name: Collect & Upload Release APKs
+        run: |
+          mkdir -p release-apks
+          cp app/build/outputs/apk/full/release/*.apk release-apks/LibreCut-RS-full-arm64.apk
+          cp app/build/outputs/apk/lite/release/*.apk release-apks/LibreCut-RS-lite-arm64.apk
+          ls -lh release-apks/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: librecut-rs-release-apks
+          path: release-apks/*.apk
+
+  emulator-stress-tests:
+    name: Android Emulator Crash-Stress Tests (x86_64)
+    needs: rust-and-shaders
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Rust Native & SPIR-V Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: rust-native-and-spirv
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android SDK Platform 37, NDK 27 & CMake
+        run: |
+          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
+          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1" \
+            "platforms;android-37.0" \
+            "build-tools;36.0.0"
+
+      - name: Enable KVM for Fast Android Emulator
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+
+      - name: Run Instrumented Crash-Stress Suite on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: ./gradlew connectedFullDebugAndroidTest --no-daemon
