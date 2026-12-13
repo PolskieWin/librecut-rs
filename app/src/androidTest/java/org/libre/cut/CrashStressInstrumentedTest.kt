@@ -34,7 +34,7 @@ class CrashStressInstrumentedTest {
     private val appContext
         get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Test
+    @Test(timeout = 45_000L)
     fun rustJniRoundtripAndPanicSafetyNeverCrash() {
         assertTrue("liblibrecut_core.so must load on device/emulator", NativeEngine.isNativeLoaded)
 
@@ -84,7 +84,7 @@ class CrashStressInstrumentedTest {
         projFile.delete()
     }
 
-    @Test
+    @Test(timeout = 45_000L)
     fun runtimeGpuDriverProbeAndSurfaceChurnSurviveRepeatedAttachDetach() = runBlocking {
         val selection = GpuDriverProbe.probeAndSelect(appContext, forceRefresh = true)
         assertFalse("Fallback chain must never be empty", selection.fallbackChain.isEmpty())
@@ -94,31 +94,36 @@ class CrashStressInstrumentedTest {
         assertTrue(handle > 0L)
 
         val host = VideoRendererHost(appContext)
-        val tex = SurfaceTexture(0)
-        tex.setDefaultBufferSize(256, 256)
-        val surface = Surface(tex)
-
         try {
-            // Stress 6 rapid attach / zero-size resize / render / detach cycles
+            // Stress 6 rapid surface-create / zero-size resize / render / detach / release cycles
+            // using a fresh SurfaceTexture per cycle (mirrors Android SurfaceView lifecycle and
+            // avoids BufferQueue producer stall from an unconsumed SurfaceTexture).
             repeat(6) { iter ->
-                val chosen = host.attachSurface(handle, surface, 256, 256, selection)
-                assertNotEquals(null, chosen)
-                // Zero-size guard MUST not crash
-                host.resizeSurface(0, 0)
-                host.resizeSurface(128 + iter * 16, 128 + iter * 16)
-                val plan = NativeEngine.evaluateDrawPlan(handle, 0L).getOrThrow()
-                host.renderFrame(handle, 0L, plan, emptyMap(), emptyMap(), emptyMap()) { null }
-                host.detachSurface()
+                val tex = SurfaceTexture(iter)
+                tex.setDefaultBufferSize(256, 256)
+                val surface = Surface(tex)
+                try {
+                    val chosen = host.attachSurface(handle, surface, 256, 256, selection)
+                    assertNotEquals(null, chosen)
+                    // Zero-size guard MUST not crash
+                    host.resizeSurface(0, 0)
+                    host.resizeSurface(128 + iter * 16, 128 + iter * 16)
+                    val plan = NativeEngine.evaluateDrawPlan(handle, 0L).getOrThrow()
+                    host.renderFrame(handle, 0L, plan, emptyMap(), emptyMap(), emptyMap()) { null }
+                    host.detachSurface()
+                } finally {
+                    host.detachSurface()
+                    surface.release()
+                    tex.release()
+                }
             }
         } finally {
             host.detachSurface()
-            surface.release()
-            tex.release()
             NativeEngine.destroyProject(handle)
         }
     }
 
-    @Test
+    @Test(timeout = 45_000L)
     fun activityRotationAndBackgroundResumeDoNotCrash() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -134,7 +139,7 @@ class CrashStressInstrumentedTest {
         }
     }
 
-    @Test
+    @Test(timeout = 45_000L)
     fun syntheticMediaCodecAvcEncodeSmokeTest() {
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 320, 240).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)

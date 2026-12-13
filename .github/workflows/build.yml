@@ -177,6 +177,7 @@ jobs:
     name: Android Emulator Crash-Stress Tests (x86_64)
     needs: rust-and-shaders
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
