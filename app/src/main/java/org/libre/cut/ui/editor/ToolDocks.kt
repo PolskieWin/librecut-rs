@@ -194,8 +194,8 @@ private fun EditToolPanel(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ActionPill(Icons.Rounded.VideoLibrary, "Add Clip", onPickMainVideo)
-        ActionPill(Icons.Rounded.Layers, "Add Overlay", onPickOverlayMedia)
+        ActionPill(Icons.Rounded.VideoLibrary, "Add Clip", onClick = onPickMainVideo)
+        ActionPill(Icons.Rounded.Layers, "Add Overlay", onClick = onPickOverlayMedia)
         if (clip != null) {
             ActionPill(Icons.Rounded.ContentCut, "Split") {
                 controller.applyCommand(NativeEngine.cmdSplitClip(clip.id, playheadUs))
@@ -291,7 +291,7 @@ private fun AudioToolPanel(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ActionPill(Icons.Rounded.MusicNote, "Import Audio", onPickAudioFile)
+        ActionPill(Icons.Rounded.MusicNote, "Import Audio", onClick = onPickAudioFile)
         ActionPill(
             icon = if (state.isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
             label = if (state.isRecordingVoice) "Stop Rec" else "Voiceover",

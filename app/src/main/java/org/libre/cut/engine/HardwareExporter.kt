@@ -77,7 +77,7 @@ class HardwareExporter(
                 info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } &&
                     try {
                         val caps = info.getCapabilitiesForType(mime).videoCapabilities
-                        caps.isSizeSupported(width, height)
+                        caps?.isSizeSupported(width, height) == true
                     } catch (_: Throwable) {
                         false
                     }
