@@ -30,6 +30,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +76,10 @@ fun TimelineCanvas(
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     val density = LocalDensity.current
+    val currentPlayheadUs by rememberUpdatedState(playheadUs)
+    val currentZoomDpPerSec by rememberUpdatedState(zoomDpPerSec)
+    val currentOnSeekUs by rememberUpdatedState(onSeekUs)
+    val currentOnZoomChange by rememberUpdatedState(onZoomChange)
 
     val timelineSec = ((totalDurationUs / 1_000_000f) + 6f).coerceAtLeast(12f)
     val contentWidthDp = (timelineSec * zoomDpPerSec).dp
@@ -87,15 +93,15 @@ fun TimelineCanvas(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(zoomDpPerSec) {
+                .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         if (kotlin.math.abs(zoom - 1f) > 0.01f) {
-                            onZoomChange(zoomDpPerSec * zoom)
+                            currentOnZoomChange(currentZoomDpPerSec * zoom)
                         }
                         if (kotlin.math.abs(pan.x) > 1f) {
-                            val pxPerSec = with(density) { zoomDpPerSec.dp.toPx() }
+                            val pxPerSec = with(density) { currentZoomDpPerSec.dp.toPx() }
                             val deltaUs = ((-pan.x / pxPerSec) * 1_000_000f).toLong()
-                            onSeekUs(playheadUs + deltaUs)
+                            currentOnSeekUs(currentPlayheadUs + deltaUs)
                         }
                     }
                 },

@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <sstream>
 #include <string>
@@ -20,24 +21,93 @@ namespace {
 std::string json_escape(const char* input) {
     if (!input) return "";
     std::string out;
-    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(input); *p; ++p) {
-        switch (*p) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b"; break;
-            case '\f': out += "\\f"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (*p < 0x20) {
-                    char buf[8];
-                    snprintf(buf, sizeof(buf), "\\u%04x", *p);
-                    out += buf;
-                } else {
-                    out += static_cast<char>(*p);
-                }
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(input);
+    while (*p) {
+        unsigned char c = *p;
+        if (c < 0x80) {
+            ++p;
+            switch (c) {
+                case '"':  out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (c < 0x20) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                        out += buf;
+                    } else {
+                        out += static_cast<char>(c);
+                    }
+                    break;
+            }
+            continue;
         }
+
+        // Decode UTF-8 codepoint safely and emit ASCII \uXXXX (or surrogate pair) so JNI
+        // NewStringUTF always receives valid 7-bit ASCII and never aborts on Modified-UTF-8.
+        uint32_t cp = 0xFFFD;
+        if ((c & 0xE0) == 0xC0) {
+            unsigned char c1 = p[1];
+            if ((c1 & 0xC0) == 0x80) {
+                uint32_t v = ((c & 0x1Fu) << 6) | (c1 & 0x3Fu);
+                if (v >= 0x80) {
+                    cp = v;
+                    p += 2;
+                } else {
+                    ++p;
+                }
+            } else {
+                ++p;
+            }
+        } else if ((c & 0xF0) == 0xE0) {
+            unsigned char c1 = p[1];
+            unsigned char c2 = c1 ? p[2] : 0;
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80) {
+                uint32_t v = ((c & 0x0Fu) << 12) | ((c1 & 0x3Fu) << 6) | (c2 & 0x3Fu);
+                if (v >= 0x800 && !(v >= 0xD800 && v <= 0xDFFF)) {
+                    cp = v;
+                    p += 3;
+                } else {
+                    ++p;
+                }
+            } else {
+                ++p;
+            }
+        } else if ((c & 0xF8) == 0xF0) {
+            unsigned char c1 = p[1];
+            unsigned char c2 = c1 ? p[2] : 0;
+            unsigned char c3 = c2 ? p[3] : 0;
+            if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80) {
+                uint32_t v = ((c & 0x07u) << 18) | ((c1 & 0x3Fu) << 12)
+                           | ((c2 & 0x3Fu) << 6) | (c3 & 0x3Fu);
+                if (v >= 0x10000 && v <= 0x10FFFF) {
+                    cp = v;
+                    p += 4;
+                } else {
+                    ++p;
+                }
+            } else {
+                ++p;
+            }
+        } else {
+            ++p;
+        }
+
+        char buf[16];
+        if (cp <= 0xFFFF) {
+            std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(cp));
+        } else {
+            uint32_t u = cp - 0x10000;
+            uint32_t hi = 0xD800 + (u >> 10);
+            uint32_t lo = 0xDC00 + (u & 0x3FF);
+            std::snprintf(buf, sizeof(buf), "\\u%04x\\u%04x",
+                          static_cast<unsigned int>(hi), static_cast<unsigned int>(lo));
+        }
+        out += buf;
     }
     return out;
 }
@@ -83,9 +153,13 @@ Java_org_libre_cut_engine_ai_AutoCaptionEngine_nativeTranscribePcm(
 #if defined(LIBRECUT_HAS_WHISPER) && LIBRECUT_HAS_WHISPER == 1
     const char* model_path = env->GetStringUTFChars(j_model_path, nullptr);
     const char* lang_cstr = j_language ? env->GetStringUTFChars(j_language, nullptr) : nullptr;
+    if (!model_path) {
+        if (lang_cstr) env->ReleaseStringUTFChars(j_language, lang_cstr);
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"Failed to read Whisper model path\"}");
+    }
     jsize n_samples = env->GetArrayLength(j_pcm_16k);
     if (n_samples <= 0) {
-        if (model_path) env->ReleaseStringUTFChars(j_model_path, model_path);
+        env->ReleaseStringUTFChars(j_model_path, model_path);
         if (lang_cstr) env->ReleaseStringUTFChars(j_language, lang_cstr);
         return env->NewStringUTF("{\"ok\":true,\"segments\":[]}");
     }

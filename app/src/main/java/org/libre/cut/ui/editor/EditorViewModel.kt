@@ -6,6 +6,7 @@ import android.net.Uri
 import android.view.Surface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -23,6 +24,8 @@ import org.libre.cut.engine.*
 import org.libre.cut.engine.ai.ModelCatalog
 import org.libre.cut.engine.ai.ModelDownloader
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ToolCategory(val label: String) {
     EDIT("Edit"),
@@ -77,6 +80,9 @@ class EditorController(
     private val projectFilePath: String,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val surfaceDispatcher = Dispatchers.Default.limitedParallelism(1)
+    private val surfaceGeneration = AtomicLong(0L)
     private val rendererHost = VideoRendererHost(app)
     private val voiceRecorder = AudioRecorderEngine(app)
 
@@ -95,11 +101,14 @@ class EditorController(
     private var playbackJob: Job? = null
     private var renderJob: Job? = null
     private var voiceJob: Job? = null
+    @Volatile
     private var activeSurface: Surface? = null
+    @Volatile
     private var activeSurfaceW: Int = 0
+    @Volatile
     private var activeSurfaceH: Int = 0
-    private val loadedLutSizes = HashMap<String, Int>()
-    private val cachedMattes = HashMap<String, Pair<Int, Pair<Int, ByteArray>>>()
+    private val loadedLutSizes = ConcurrentHashMap<String, Int>()
+    private val cachedMattes = ConcurrentHashMap<String, Pair<Int, Pair<Int, ByteArray>>>()
 
     init {
         scope.launch {
@@ -124,6 +133,9 @@ class EditorController(
             if (handle > 0L) {
                 val snap = withContext(Dispatchers.IO) { NativeEngine.getSnapshot(handle).getOrNull() }
                 if (snap != null) {
+                    withContext(Dispatchers.IO) {
+                        preloadProjectLuts(handle, snap.project)
+                    }
                     _state.update {
                         it.copy(
                             snapshot = snap,
@@ -141,14 +153,43 @@ class EditorController(
                     activeDeviceSummary = sel.decisionReason,
                 )
             }
+            // If SurfaceView created its surface before openProject() obtained engineHandle,
+            // re-attach now with the valid handle and trigger initial frame presentation.
+            val surf = activeSurface
+            val w = activeSurfaceW
+            val h = activeSurfaceH
+            if (handle > 0L && surf != null && surf.isValid && w > 0 && h > 0) {
+                onSurfaceCreated(surf, w, h)
+            }
+        }
+    }
+
+    private fun preloadProjectLuts(handle: Long, project: ProjectModel) {
+        val lutPresetById = _state.value.lutPresets.associateBy { it.id }
+        val referencedIds = project.tracks
+            .flatMap { it.clips }
+            .mapNotNull { it.color.lutId }
+            .distinct()
+        for (lutId in referencedIds) {
+            if (loadedLutSizes.containsKey(lutId)) continue
+            val assetPath = lutPresetById[lutId]?.assetPath ?: "luts/$lutId.cube"
+            try {
+                val text = app.assets.open(assetPath).bufferedReader().use { it.readText() }
+                val size = NativeEngine.loadLutCube(handle, lutId, text).getOrDefault(17)
+                loadedLutSizes[lutId] = size
+            } catch (_: Throwable) {
+                // Skip unavailable LUT asset gracefully
+            }
         }
     }
 
     fun updateGpuSelection(selection: GpuSelectionResult) {
         _state.update { it.copy(gpuSelection = selection) }
         val surf = activeSurface
-        if (surf != null && surf.isValid && activeSurfaceW > 0 && activeSurfaceH > 0) {
-            onSurfaceCreated(surf, activeSurfaceW, activeSurfaceH)
+        val w = activeSurfaceW
+        val h = activeSurfaceH
+        if (surf != null && surf.isValid && w > 0 && h > 0) {
+            onSurfaceCreated(surf, w, h)
         }
     }
 
@@ -156,8 +197,11 @@ class EditorController(
         activeSurface = surface
         activeSurfaceW = width
         activeSurfaceH = height
-        scope.launch(Dispatchers.Default) {
+        val gen = surfaceGeneration.incrementAndGet()
+        scope.launch(surfaceDispatcher) {
+            if (surfaceGeneration.get() != gen || !surface.isValid) return@launch
             val sel = _state.value.gpuSelection ?: GpuDriverProbe.probeAndSelect(app)
+            if (surfaceGeneration.get() != gen || !surface.isValid) return@launch
             val backend = rendererHost.attachSurface(engineHandle, surface, width, height, sel)
             _state.update {
                 it.copy(
@@ -173,13 +217,16 @@ class EditorController(
     fun onSurfaceChanged(width: Int, height: Int) {
         activeSurfaceW = width
         activeSurfaceH = height
-        scope.launch(Dispatchers.Default) {
+        val gen = surfaceGeneration.get()
+        scope.launch(surfaceDispatcher) {
+            if (surfaceGeneration.get() != gen) return@launch
             rendererHost.resizeSurface(width, height)
             requestRenderAt(_state.value.playheadUs)
         }
     }
 
     fun onSurfaceDestroyed() {
+        surfaceGeneration.incrementAndGet()
         activeSurface = null
         activeSurfaceW = 0
         activeSurfaceH = 0
@@ -612,15 +659,28 @@ class EditorController(
     fun startBackgroundExport(config: ExportConfig) {
         val proj = _state.value.snapshot?.project ?: return
         val sel = _state.value.gpuSelection ?: return
-        ExportForegroundService.startExport(
-            app,
-            ExportForegroundService.PendingExportRequest(
-                engineHandle = engineHandle,
-                project = proj,
-                config = config,
-                gpuSelection = sel,
+        val handle = engineHandle
+        if (handle <= 0L) return
+        scope.launch {
+            val saveRes = withContext(Dispatchers.IO) {
+                NativeEngine.unwrap<Boolean>(NativeEngine.nativeSaveAtomic(handle, projectFilePath))
+            }
+            if (saveRes.isFailure) {
+                _state.update {
+                    it.copy(snackbarMessage = saveRes.exceptionOrNull()?.message ?: "Failed to save project before export")
+                }
+                return@launch
+            }
+            ExportForegroundService.startExport(
+                app,
+                ExportForegroundService.PendingExportRequest(
+                    projectFilePath = projectFilePath,
+                    project = proj,
+                    config = config,
+                    gpuSelection = sel,
+                )
             )
-        )
+        }
     }
 
     fun cancelBackgroundExport() {

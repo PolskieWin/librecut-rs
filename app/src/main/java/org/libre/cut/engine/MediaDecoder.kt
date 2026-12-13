@@ -292,6 +292,8 @@ class MediaDecoder(private val context: Context) {
             var trackIndex = -1
             var muxerStarted = false
             val info = MediaCodec.BufferInfo()
+            val frameStepUs = 1_000_000L / fps
+            var encodedFrames = 0L
 
             for (i in 0 until totalFrames) {
                 val frac = i.toDouble() / (totalFrames - 1).coerceAtLeast(1)
@@ -307,7 +309,7 @@ class MediaDecoder(private val context: Context) {
                     inputSurface.unlockCanvasAndPost(canvas)
                 }
 
-                // Drain available encoded packets
+                // Drain available encoded packets with strictly monotonic PTS
                 while (true) {
                     val outIdx = encoder.dequeueOutputBuffer(info, 5_000)
                     if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -319,6 +321,7 @@ class MediaDecoder(private val context: Context) {
                         if (buf != null && info.size > 0 && muxerStarted && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
+                            info.presentationTimeUs = encodedFrames++ * frameStepUs
                             muxer.writeSampleData(trackIndex, buf, info)
                         }
                         encoder.releaseOutputBuffer(outIdx, false)
@@ -342,6 +345,7 @@ class MediaDecoder(private val context: Context) {
                     if (buf != null && info.size > 0 && muxerStarted && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
+                        info.presentationTimeUs = encodedFrames++ * frameStepUs
                         muxer.writeSampleData(trackIndex, buf, info)
                     }
                     encoder.releaseOutputBuffer(outIdx, false)

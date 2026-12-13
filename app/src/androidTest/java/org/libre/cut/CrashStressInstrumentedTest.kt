@@ -74,7 +74,7 @@ class CrashStressInstrumentedTest {
         val missingRes = NativeEngine.applyCommand(handle, NativeEngine.cmdMarkMissingMedia(clipId, true))
         assertTrue(missingRes.getOrThrow().project.tracks[0].clips[0].missingMedia)
 
-        val cpuFrame = NativeEngine.nativeRenderCpuFrame(handle, 500_000L, 64, 64, null, 1, 1, null, null)
+        val cpuFrame = NativeEngine.nativeRenderCpuFrame(handle, 500_000L, 64, 64, null, 1, 1, null, 0, 0, null)
         assertEquals(64 * 64 * 4, cpuFrame?.size ?: 0)
 
         NativeEngine.destroyProject(handle)

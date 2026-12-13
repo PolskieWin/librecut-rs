@@ -42,27 +42,16 @@ class ExportForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                val request = pendingRequest ?: run {
+                ensureChannel()
+                val request = pendingRequest
+                if (request == null) {
+                    startForegroundCompat(buildNotification("Export idle", 0))
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 pendingRequest = null
-                ensureChannel()
-                val initialNotif = buildNotification("Preparing export...", 0)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-                    } else {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    }
-                    try {
-                        startForeground(NOTIF_ID, initialNotif, fgsType)
-                    } catch (_: Throwable) {
-                        startForeground(NOTIF_ID, initialNotif)
-                    }
-                } else {
-                    startForeground(NOTIF_ID, initialNotif)
-                }
+                startForegroundCompat(buildNotification("Preparing export...", 0))
 
                 exportJob?.cancel()
                 val decoder = MediaDecoder(applicationContext)
@@ -71,7 +60,7 @@ class ExportForegroundService : Service() {
 
                 exportJob = serviceScope.launch {
                     exporter.exportProject(
-                        engineHandle = request.engineHandle,
+                        projectFilePath = request.projectFilePath,
                         project = request.project,
                         config = request.config,
                         gpuSelection = request.gpuSelection,
@@ -94,6 +83,23 @@ class ExportForegroundService : Service() {
         activeExporter?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun startForegroundCompat(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            try {
+                startForeground(NOTIF_ID, notification, fgsType)
+            } catch (_: Throwable) {
+                startForeground(NOTIF_ID, notification)
+            }
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
     }
 
     private fun ensureChannel() {
@@ -136,7 +142,7 @@ class ExportForegroundService : Service() {
     }
 
     data class PendingExportRequest(
-        val engineHandle: Long,
+        val projectFilePath: String,
         val project: ProjectModel,
         val config: ExportConfig,
         val gpuSelection: GpuSelectionResult,

@@ -298,13 +298,13 @@ pub fn compute_waveform_peaks(mono_samples: &[f32], bucket_count: usize) -> Vec<
     if mono_samples.is_empty() || bucket_count == 0 {
         return Vec::new();
     }
-    let step = (mono_samples.len() as f64 / bucket_count as f64).max(1.0);
+    let step = mono_samples.len() as f64 / bucket_count as f64;
     let mut peaks = Vec::with_capacity(bucket_count);
     for b in 0..bucket_count {
-        let start = (b as f64 * step) as usize;
-        let end = (((b + 1) as f64 * step) as usize).min(mono_samples.len());
+        let start = ((b as f64 * step) as usize).min(mono_samples.len() - 1);
+        let end = (((b + 1) as f64 * step).ceil() as usize).clamp(start + 1, mono_samples.len());
         let mut peak = 0.0f32;
-        for &s in &mono_samples[start..end.max(start + 1).min(mono_samples.len())] {
+        for &s in &mono_samples[start..end] {
             peak = peak.max(s.abs());
         }
         peaks.push(peak.clamp(0.0, 1.0));
@@ -354,5 +354,14 @@ mod tests {
         assert_eq!(mixed.len(), frames * 2);
         assert!(mixed[0].abs() < 0.05); // Fade in starts near zero
         assert!(mixed[mixed.len() - 1] <= 1.0 && mixed[mixed.len() - 1] > 0.7); // Soft-limited
+    }
+
+    #[test]
+    fn waveform_peaks_handles_fewer_samples_than_buckets() {
+        let peaks = compute_waveform_peaks(&[0.5, -0.8, 0.2], 96);
+        assert_eq!(peaks.len(), 96);
+        assert!((peaks[0] - 0.5).abs() < 1e-6);
+        assert!(peaks.iter().any(|&p| (p - 0.8).abs() < 1e-6));
+        assert!((peaks[95] - 0.2).abs() < 1e-6);
     }
 }

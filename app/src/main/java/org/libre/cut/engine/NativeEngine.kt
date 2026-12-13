@@ -58,6 +58,8 @@ object NativeEngine {
         primaryW: Int,
         primaryH: Int,
         primaryRgba: ByteArray?,
+        matteW: Int,
+        matteH: Int,
         matteAlpha: ByteArray?,
     ): ByteArray?
     external fun nativeVulkanAttachSurface(

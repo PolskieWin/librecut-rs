@@ -198,7 +198,7 @@ mod android_vk {
         swapchain: vk::SwapchainKHR,
         images: Vec<vk::Image>,
         extent: vk::Extent2D,
-        format: vk::Format,
+        _format: vk::Format,
     }
 
     struct StagingBuffer {
@@ -283,17 +283,10 @@ mod android_vk {
                 return Err("ANativeWindow_fromSurface returned null".to_string());
             }
 
-            match init_inner(window, width, height, next_epoch, composite_spv, transition_spv) {
-                Ok(inner) => {
-                    let name = inner.device_name.clone();
-                    *guard = Some(inner);
-                    Ok(name)
-                }
-                Err(err) => {
-                    unsafe { ANativeWindow_release(window) };
-                    Err(err)
-                }
-            }
+            let inner = init_inner(window, width, height, next_epoch, composite_spv, transition_spv)?;
+            let name = inner.device_name.clone();
+            *guard = Some(inner);
+            Ok(name)
         }
 
         pub fn resize(&self, width: u32, height: u32) -> Result<bool, String> {
@@ -330,6 +323,14 @@ mod android_vk {
             let Some(inner) = guard.as_mut() else {
                 return Ok(false);
             };
+
+            // Wait for any in-flight GPU work before touching staging memory, semaphore, or swapchain.
+            unsafe {
+                inner
+                    .device
+                    .wait_for_fences(&[inner.in_flight], true, 1_000_000_000)
+                    .map_err(|e| format!("wait_for_fences failed: {e:?}"))?;
+            }
 
             if inner.swapchain.is_none() {
                 rebuild_swapchain(inner, src_width, src_height)?;
@@ -371,20 +372,17 @@ mod android_vk {
                 Err(e) => return Err(format!("acquire_next_image failed: {e:?}")),
             };
 
-            let sc_state = inner.swapchain.as_ref().unwrap();
-            let dst_image = sc_state.images[img_index as usize];
-            let copy_w = src_width.min(sc_state.extent.width);
-            let copy_h = src_height.min(sc_state.extent.height);
+            let (swapchain_handle, dst_image, copy_w, copy_h) = {
+                let sc_state = inner.swapchain.as_ref().unwrap();
+                (
+                    sc_state.swapchain,
+                    sc_state.images[img_index as usize],
+                    src_width.min(sc_state.extent.width),
+                    src_height.min(sc_state.extent.height),
+                )
+            };
 
             unsafe {
-                inner
-                    .device
-                    .wait_for_fences(&[inner.in_flight], true, 1_000_000_000)
-                    .map_err(|e| format!("wait_for_fences failed: {e:?}"))?;
-                inner
-                    .device
-                    .reset_fences(&[inner.in_flight])
-                    .map_err(|e| format!("reset_fences failed: {e:?}"))?;
                 inner
                     .device
                     .reset_command_buffer(inner.cmd_buffer, vk::CommandBufferResetFlags::empty())
@@ -483,12 +481,17 @@ mod android_vk {
                     .wait_dst_stage_mask(&wait_stages)
                     .command_buffers(&cmd_bufs)
                     .signal_semaphores(&sig_sems);
+                // Reset fence immediately before submit so earlier errors never deadlock future frames.
+                inner
+                    .device
+                    .reset_fences(&[inner.in_flight])
+                    .map_err(|e| format!("reset_fences failed: {e:?}"))?;
                 inner
                     .device
                     .queue_submit(inner.queue, &[submit], inner.in_flight)
                     .map_err(|e| format!("queue_submit failed: {e:?}"))?;
 
-                let swapchains = [sc_state.swapchain];
+                let swapchains = [swapchain_handle];
                 let indices = [img_index];
                 let present = vk::PresentInfoKHR::default()
                     .wait_semaphores(&sig_sems)
@@ -521,6 +524,12 @@ mod android_vk {
         }
     }
 
+    impl Drop for VulkanSurfaceSession {
+        fn drop(&mut self) {
+            self.destroy_surface();
+        }
+    }
+
     fn init_inner(
         window: *mut ANativeWindow,
         width: u32,
@@ -529,7 +538,13 @@ mod android_vk {
         composite_spv: Option<&[u8]>,
         transition_spv: Option<&[u8]>,
     ) -> Result<VulkanInner, String> {
-        let entry = unsafe { ash::Entry::load() }.map_err(|e| format!("Vulkan load: {e}"))?;
+        let entry = match unsafe { ash::Entry::load() } {
+            Ok(e) => e,
+            Err(e) => {
+                unsafe { ANativeWindow_release(window) };
+                return Err(format!("Vulkan load: {e}"));
+            }
+        };
         let app_name = CString::new("LibreCutRS").unwrap();
         let engine_name = CString::new("LibreCutVulkan").unwrap();
         let app_info = vk::ApplicationInfo::default()
@@ -543,8 +558,13 @@ mod android_vk {
         let inst_ci = vk::InstanceCreateInfo::default()
             .application_info(&app_info)
             .enabled_extension_names(&exts);
-        let instance = unsafe { entry.create_instance(&inst_ci, None) }
-            .map_err(|e| format!("vkCreateInstance: {e:?}"))?;
+        let instance = match unsafe { entry.create_instance(&inst_ci, None) } {
+            Ok(inst) => inst,
+            Err(e) => {
+                unsafe { ANativeWindow_release(window) };
+                return Err(format!("vkCreateInstance: {e:?}"));
+            }
+        };
 
         let surface_loader = ash::khr::surface::Instance::new(&entry, &instance);
         let android_surface_loader = ash::khr::android_surface::Instance::new(&entry, &instance);
@@ -553,7 +573,10 @@ mod android_vk {
         let surface = match unsafe { android_surface_loader.create_android_surface(&surf_ci, None) } {
             Ok(s) => s,
             Err(e) => {
-                unsafe { instance.destroy_instance(None) };
+                unsafe {
+                    instance.destroy_instance(None);
+                    ANativeWindow_release(window);
+                }
                 return Err(format!("create_android_surface: {e:?}"));
             }
         };
@@ -586,6 +609,7 @@ mod android_vk {
             unsafe {
                 surface_loader.destroy_surface(surface, None);
                 instance.destroy_instance(None);
+                ANativeWindow_release(window);
             }
             return Err("No Vulkan device supports presenting to Android surface".to_string());
         };
@@ -604,6 +628,7 @@ mod android_vk {
                 unsafe {
                     surface_loader.destroy_surface(surface, None);
                     instance.destroy_instance(None);
+                    ANativeWindow_release(window);
                 }
                 return Err(format!("vkCreateDevice: {e:?}"));
             }
@@ -615,23 +640,90 @@ mod android_vk {
         let pool_ci = vk::CommandPoolCreateInfo::default()
             .queue_family_index(queue_family_index)
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-        let cmd_pool = unsafe { device.create_command_pool(&pool_ci, None) }
-            .map_err(|e| format!("create_command_pool: {e:?}"))?;
+        let cmd_pool = match unsafe { device.create_command_pool(&pool_ci, None) } {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe {
+                    device.destroy_device(None);
+                    surface_loader.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                    ANativeWindow_release(window);
+                }
+                return Err(format!("create_command_pool: {e:?}"));
+            }
+        };
         let alloc_ci = vk::CommandBufferAllocateInfo::default()
             .command_pool(cmd_pool)
             .level(vk::CommandBufferLevel::PRIMARY)
             .command_buffer_count(1);
-        let cmd_buffer = unsafe { device.allocate_command_buffers(&alloc_ci) }
-            .map_err(|e| format!("allocate_command_buffers: {e:?}"))?[0];
+        let cmd_buffer = match unsafe { device.allocate_command_buffers(&alloc_ci) } {
+            Ok(bufs) if !bufs.is_empty() => bufs[0],
+            Ok(_) => {
+                unsafe {
+                    device.destroy_command_pool(cmd_pool, None);
+                    device.destroy_device(None);
+                    surface_loader.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                    ANativeWindow_release(window);
+                }
+                return Err("allocate_command_buffers returned empty list".to_string());
+            }
+            Err(e) => {
+                unsafe {
+                    device.destroy_command_pool(cmd_pool, None);
+                    device.destroy_device(None);
+                    surface_loader.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                    ANativeWindow_release(window);
+                }
+                return Err(format!("allocate_command_buffers: {e:?}"));
+            }
+        };
 
         let sem_ci = vk::SemaphoreCreateInfo::default();
-        let image_available = unsafe { device.create_semaphore(&sem_ci, None) }
-            .map_err(|e| format!("create_semaphore: {e:?}"))?;
-        let render_finished = unsafe { device.create_semaphore(&sem_ci, None) }
-            .map_err(|e| format!("create_semaphore: {e:?}"))?;
+        let image_available = match unsafe { device.create_semaphore(&sem_ci, None) } {
+            Ok(s) => s,
+            Err(e) => {
+                unsafe {
+                    device.destroy_command_pool(cmd_pool, None);
+                    device.destroy_device(None);
+                    surface_loader.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                    ANativeWindow_release(window);
+                }
+                return Err(format!("create_semaphore: {e:?}"));
+            }
+        };
+        let render_finished = match unsafe { device.create_semaphore(&sem_ci, None) } {
+            Ok(s) => s,
+            Err(e) => {
+                unsafe {
+                    device.destroy_semaphore(image_available, None);
+                    device.destroy_command_pool(cmd_pool, None);
+                    device.destroy_device(None);
+                    surface_loader.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                    ANativeWindow_release(window);
+                }
+                return Err(format!("create_semaphore: {e:?}"));
+            }
+        };
         let fence_ci = vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED);
-        let in_flight = unsafe { device.create_fence(&fence_ci, None) }
-            .map_err(|e| format!("create_fence: {e:?}"))?;
+        let in_flight = match unsafe { device.create_fence(&fence_ci, None) } {
+            Ok(f) => f,
+            Err(e) => {
+                unsafe {
+                    device.destroy_semaphore(render_finished, None);
+                    device.destroy_semaphore(image_available, None);
+                    device.destroy_command_pool(cmd_pool, None);
+                    device.destroy_device(None);
+                    surface_loader.destroy_surface(surface, None);
+                    instance.destroy_instance(None);
+                    ANativeWindow_release(window);
+                }
+                return Err(format!("create_fence: {e:?}"));
+            }
+        };
 
         let composite_shader = composite_spv.and_then(|b| create_shader_module(&device, b).ok());
         let transition_shader = transition_spv.and_then(|b| create_shader_module(&device, b).ok());
@@ -673,7 +765,10 @@ mod android_vk {
         };
 
         if width > 0 && height > 0 {
-            rebuild_swapchain(&mut inner, width, height)?;
+            if let Err(e) = rebuild_swapchain(&mut inner, width, height) {
+                teardown_inner(inner);
+                return Err(e);
+            }
         }
         Ok(inner)
     }
@@ -796,6 +891,23 @@ mod android_vk {
             image_count = caps.max_image_count;
         }
 
+        if !caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_DST) {
+            return Err("Vulkan surface does not support TRANSFER_DST usage".to_string());
+        }
+        let mut usage = vk::ImageUsageFlags::TRANSFER_DST;
+        if caps.supported_usage_flags.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT) {
+            usage |= vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        }
+        let composite_alpha = [
+            vk::CompositeAlphaFlagsKHR::OPAQUE,
+            vk::CompositeAlphaFlagsKHR::INHERIT,
+            vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+            vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED,
+        ]
+        .into_iter()
+        .find(|flag| caps.supported_composite_alpha.contains(*flag))
+        .ok_or_else(|| "No supported Vulkan swapchain composite alpha mode".to_string())?;
+
         let old_sc = inner.swapchain.take().map(|s| s.swapchain).unwrap_or(vk::SwapchainKHR::null());
         let sci = vk::SwapchainCreateInfoKHR::default()
             .surface(inner.surface)
@@ -804,29 +916,41 @@ mod android_vk {
             .image_color_space(chosen_fmt.color_space)
             .image_extent(extent)
             .image_array_layers(1)
-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST)
+            .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(caps.current_transform)
-            .composite_alpha(vk::CompositeAlphaFlagsKHR::INHERIT)
+            .composite_alpha(composite_alpha)
             .present_mode(vk::PresentModeKHR::FIFO)
             .clipped(true)
             .old_swapchain(old_sc);
 
-        let swapchain = unsafe { inner.swapchain_loader.create_swapchain(&sci, None) }
-            .map_err(|e| format!("create_swapchain: {e:?}"))?;
+        let swapchain = match unsafe { inner.swapchain_loader.create_swapchain(&sci, None) } {
+            Ok(sc) => sc,
+            Err(e) => {
+                if old_sc != vk::SwapchainKHR::null() {
+                    unsafe { inner.swapchain_loader.destroy_swapchain(old_sc, None) };
+                }
+                return Err(format!("create_swapchain: {e:?}"));
+            }
+        };
 
         if old_sc != vk::SwapchainKHR::null() {
             unsafe { inner.swapchain_loader.destroy_swapchain(old_sc, None) };
         }
 
-        let images = unsafe { inner.swapchain_loader.get_swapchain_images(swapchain) }
-            .map_err(|e| format!("get_swapchain_images: {e:?}"))?;
+        let images = match unsafe { inner.swapchain_loader.get_swapchain_images(swapchain) } {
+            Ok(imgs) => imgs,
+            Err(e) => {
+                unsafe { inner.swapchain_loader.destroy_swapchain(swapchain, None) };
+                return Err(format!("get_swapchain_images: {e:?}"));
+            }
+        };
 
         inner.swapchain = Some(SwapchainState {
             swapchain,
             images,
             extent,
-            format: chosen_fmt.format,
+            _format: chosen_fmt.format,
         });
         Ok(())
     }
@@ -858,21 +982,32 @@ mod android_vk {
                 .get_physical_device_memory_properties(inner.physical_device)
         };
         let wanted = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-        let mem_type = (0..mem_props.memory_type_count)
-            .find(|&i| {
-                (reqs.memory_type_bits & (1 << i)) != 0
-                    && mem_props.memory_types[i as usize]
-                        .property_flags
-                        .contains(wanted)
-            })
-            .ok_or_else(|| "No host-visible memory type".to_string())?;
+        let Some(mem_type) = (0..mem_props.memory_type_count).find(|&i| {
+            (reqs.memory_type_bits & (1 << i)) != 0
+                && mem_props.memory_types[i as usize]
+                    .property_flags
+                    .contains(wanted)
+        }) else {
+            unsafe { inner.device.destroy_buffer(buffer, None) };
+            return Err("No host-visible memory type".to_string());
+        };
         let alloc = vk::MemoryAllocateInfo::default()
             .allocation_size(reqs.size)
             .memory_type_index(mem_type);
-        let memory = unsafe { inner.device.allocate_memory(&alloc, None) }
-            .map_err(|e| format!("allocate_memory: {e:?}"))?;
-        unsafe { inner.device.bind_buffer_memory(buffer, memory, 0) }
-            .map_err(|e| format!("bind_buffer_memory: {e:?}"))?;
+        let memory = match unsafe { inner.device.allocate_memory(&alloc, None) } {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe { inner.device.destroy_buffer(buffer, None) };
+                return Err(format!("allocate_memory: {e:?}"));
+            }
+        };
+        if let Err(e) = unsafe { inner.device.bind_buffer_memory(buffer, memory, 0) } {
+            unsafe {
+                inner.device.free_memory(memory, None);
+                inner.device.destroy_buffer(buffer, None);
+            }
+            return Err(format!("bind_buffer_memory: {e:?}"));
+        }
 
         inner.staging = Some(StagingBuffer {
             buffer,

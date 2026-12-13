@@ -37,6 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,6 +68,12 @@ fun PreviewViewport(
     onRelinkClip: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val currentOnSurfaceAvailable by rememberUpdatedState(onSurfaceAvailable)
+    val currentOnSurfaceResized by rememberUpdatedState(onSurfaceResized)
+    val currentOnSurfaceDestroyed by rememberUpdatedState(onSurfaceDestroyed)
+    val currentOnDragTransform by rememberUpdatedState(onDragTransform)
+    val currentSelectedClip by rememberUpdatedState(selectedClip)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -86,12 +94,12 @@ fun PreviewViewport(
                     .aspectRatio(aspectRatio.ratio, matchHeightConstraintsFirst = true)
                     .clip(RoundedCornerShape(16.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .pointerInput(selectedClip?.id) {
+                    .pointerInput(Unit) {
                         detectTransformGestures { _, pan, zoom, rotation ->
-                            if (selectedClip != null) {
+                            if (currentSelectedClip != null) {
                                 val w = size.width.coerceAtLeast(1).toFloat()
                                 val h = size.height.coerceAtLeast(1).toFloat()
-                                onDragTransform(pan.x / w, pan.y / h, zoom, rotation)
+                                currentOnDragTransform(pan.x / w, pan.y / h, zoom, rotation)
                             }
                         }
                     },
@@ -103,7 +111,7 @@ fun PreviewViewport(
                             holder.addCallback(object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(holder: SurfaceHolder) {
                                     val rect = holder.surfaceFrame
-                                    onSurfaceAvailable(
+                                    currentOnSurfaceAvailable(
                                         holder.surface,
                                         rect.width().coerceAtLeast(width).coerceAtLeast(1),
                                         rect.height().coerceAtLeast(height).coerceAtLeast(1),
@@ -117,12 +125,12 @@ fun PreviewViewport(
                                     height: Int,
                                 ) {
                                     if (width > 0 && height > 0) {
-                                        onSurfaceResized(width, height)
+                                        currentOnSurfaceResized(width, height)
                                     }
                                 }
 
                                 override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                    onSurfaceDestroyed()
+                                    currentOnSurfaceDestroyed()
                                 }
                             })
                         }

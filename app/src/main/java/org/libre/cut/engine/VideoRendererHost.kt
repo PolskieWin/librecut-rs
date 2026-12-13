@@ -132,20 +132,23 @@ class VideoRendererHost(private val context: Context) {
                 }
             }
             GraphicsBackend.VULKAN -> {
-                val rgba = compositeFrameBytes(engineHandle, timeUs, plan, layerBitmaps, matteAlphaMaps)
-                if (rgba != null && engineHandle > 0L && NativeEngine.isNativeLoaded) {
+                val frame = compositeFrameBytes(engineHandle, timeUs, plan, layerBitmaps, matteAlphaMaps)
+                if (frame != null && engineHandle > 0L && NativeEngine.isNativeLoaded) {
+                    val (outW, outH, rgba) = frame
                     val res = NativeEngine.unwrap<Boolean>(
-                        NativeEngine.nativeVulkanPresentRgba(engineHandle, surfaceWidth, surfaceHeight, rgba)
+                        NativeEngine.nativeVulkanPresentRgba(engineHandle, outW, outH, rgba)
                     )
                     if (res.getOrDefault(false)) return true
+                    return blitRgbaToSurfaceCanvas(surface, outW, outH, rgba)
                 }
             }
             GraphicsBackend.CPU_FALLBACK -> Unit
         }
 
         // Resilient CPU fallback directly to Surface Canvas if active GPU frame failed
-        val rgba = compositeFrameBytes(engineHandle, timeUs, plan, layerBitmaps, matteAlphaMaps) ?: return false
-        return blitRgbaToSurfaceCanvas(surface, surfaceWidth, surfaceHeight, rgba)
+        val (outW, outH, rgba) = compositeFrameBytes(engineHandle, timeUs, plan, layerBitmaps, matteAlphaMaps)
+            ?: return false
+        return blitRgbaToSurfaceCanvas(surface, outW, outH, rgba)
     }
 
     /**
@@ -174,14 +177,17 @@ class VideoRendererHost(private val context: Context) {
         plan: GpuDrawPlan,
         layerBitmaps: Map<String, Bitmap>,
         matteAlphaMaps: Map<String, Pair<Int, Pair<Int, ByteArray>>>,
-    ): ByteArray? {
+    ): Triple<Int, Int, ByteArray>? {
         if (engineHandle <= 0L || !NativeEngine.isNativeLoaded) return null
         val outW = surfaceWidth.coerceIn(1, 1920)
         val outH = surfaceHeight.coerceIn(1, 1920)
         val primaryLayer = plan.layers.firstOrNull()
         val primaryBmp = primaryLayer?.let { layerBitmaps[it.clipId] }
         val primaryRgba = primaryBmp?.let { bitmapToRgba(it) }
-        val matteBytes = primaryLayer?.let { matteAlphaMaps[it.clipId]?.second?.second }
+        val matteEntry = primaryLayer?.let { matteAlphaMaps[it.clipId] }
+        val matteW = matteEntry?.first ?: 0
+        val matteH = matteEntry?.second?.first ?: 0
+        val matteBytes = matteEntry?.second?.second
 
         val baseBytes = NativeEngine.nativeRenderCpuFrame(
             handle = engineHandle,
@@ -192,11 +198,13 @@ class VideoRendererHost(private val context: Context) {
             primaryW = primaryBmp?.width ?: 1,
             primaryH = primaryBmp?.height ?: 1,
             primaryRgba = primaryRgba,
+            matteW = matteW,
+            matteH = matteH,
             matteAlpha = matteBytes,
         ) ?: return null
 
         // Overlay additional tracks (OverlayVideo / Text / Stickers) when presenting via Vulkan or CPU
-        if (plan.layers.size <= 1) return baseBytes
+        if (plan.layers.size <= 1) return Triple(outW, outH, baseBytes)
         val composed = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         composed.copyPixelsFromBuffer(ByteBuffer.wrap(baseBytes))
         val canvas = Canvas(composed)
@@ -221,7 +229,7 @@ class VideoRendererHost(private val context: Context) {
         val outBuf = ByteBuffer.allocate(composed.byteCount)
         composed.copyPixelsToBuffer(outBuf)
         composed.recycle()
-        return outBuf.array()
+        return Triple(outW, outH, outBuf.array())
     }
 
     private fun blitRgbaToSurfaceCanvas(surface: Surface, w: Int, h: Int, rgba: ByteArray): Boolean {

@@ -3,7 +3,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use jni::objects::{JByteArray, JClass, JFloatArray, JObject, JString};
+use jni::objects::{JByteArray, JFloatArray, JObject, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use serde::Serialize;
@@ -176,7 +176,7 @@ fn read_jstring(env: &mut JNIEnv, s: JString) -> Result<String, String> {
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVersion(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
 ) -> jstring {
     guard_jni_string(&mut env, |_| Ok(ok_json(crate::ENGINE_VERSION)))
 }
@@ -184,7 +184,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVersion(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeProbeAndSelectGpu(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     gles_probe_json: JString,
     preference_json: JString,
 ) -> jstring {
@@ -203,7 +203,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeProbeAndSele
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeCreateProject(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     id: JString,
     name: JString,
     aspect_json: JString,
@@ -243,7 +243,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeCreateProjec
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeOpenProject(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     project_path: JString,
 ) -> jlong {
     let res = catch_unwind(AssertUnwindSafe(|| -> Result<jlong, String> {
@@ -269,7 +269,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeOpenProject(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeDestroyProject(
     _env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
 ) -> jboolean {
     let res = catch_unwind(AssertUnwindSafe(|| {
@@ -287,7 +287,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeDestroyProje
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeGetSnapshot(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
 ) -> jstring {
     guard_jni_string(&mut env, |_| {
@@ -300,7 +300,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeGetSnapshot(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeApplyCommand(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     command_json: JString,
     now_ms: jlong,
@@ -319,7 +319,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeApplyCommand
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeUndo(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     now_ms: jlong,
 ) -> jstring {
@@ -334,7 +334,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeUndo(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeRedo(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     now_ms: jlong,
 ) -> jstring {
@@ -349,7 +349,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeRedo(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeSaveAtomic(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     path: JString,
 ) -> jstring {
@@ -365,7 +365,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeSaveAtomic(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeEvaluateDrawPlan(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     time_us: jlong,
 ) -> jstring {
@@ -381,7 +381,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeEvaluateDraw
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeLoadLutCube(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     lut_id: JString,
     cube_text: JString,
@@ -401,7 +401,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeLoadLutCube(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativePackLutStrip(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     lut_id: JString,
 ) -> jni::sys::jbyteArray {
@@ -428,7 +428,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativePackLutStrip
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeDetectBeats(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     pcm_mono: JFloatArray,
     sample_rate: jint,
     sensitivity: jni::sys::jfloat,
@@ -451,7 +451,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeDetectBeats(
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeComputeWaveform(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     pcm_mono: JFloatArray,
     buckets: jint,
 ) -> jstring {
@@ -473,7 +473,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeComputeWavef
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeRenderCpuFrame(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     time_us: jlong,
     out_w: jint,
@@ -482,6 +482,8 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeRenderCpuFra
     primary_w: jint,
     primary_h: jint,
     primary_rgba: JByteArray,
+    matte_w: jint,
+    matte_h: jint,
     matte_alpha: JByteArray,
 ) -> jni::sys::jbyteArray {
     let res = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<u8>, String> {
@@ -519,6 +521,8 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeRenderCpuFra
                     width: primary_w.max(1) as u32,
                     height: primary_h.max(1) as u32,
                     rgba: rgba.as_slice(),
+                    matte_width: matte_w.max(0) as u32,
+                    matte_height: matte_h.max(0) as u32,
                     matte_alpha: matte_bytes.as_deref(),
                 },
             );
@@ -545,7 +549,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeRenderCpuFra
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanAttachSurface(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     surface: JObject,
     width: jint,
@@ -582,7 +586,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanAttach
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = (handle, surface, width, height, composite_spv, transition_spv);
+            let _ = (env, handle, surface, width, height, composite_spv, transition_spv);
             Err("Vulkan Android surface only available on Android targets".to_string())
         }
     })
@@ -591,7 +595,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanAttach
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanResize(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     width: jint,
     height: jint,
@@ -617,7 +621,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanResize
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanPresentRgba(
     mut env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
     width: jint,
     height: jint,
@@ -643,7 +647,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanPresen
         }
         #[cfg(not(target_os = "android"))]
         {
-            let _ = (handle, width, height, rgba);
+            let _ = (env, handle, width, height, rgba);
             Ok(ok_json(false))
         }
     })
@@ -652,7 +656,7 @@ pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanPresen
 #[no_mangle]
 pub extern "system" fn Java_org_libre_cut_engine_NativeEngine_nativeVulkanDestroySurface(
     _env: JNIEnv,
-    _class: JClass,
+    _this: JObject,
     handle: jlong,
 ) {
     let _ = catch_unwind(AssertUnwindSafe(|| {

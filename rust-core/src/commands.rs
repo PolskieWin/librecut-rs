@@ -306,6 +306,7 @@ fn apply_command_to_project(project: &mut Project, cmd: EditCommand) -> Result<(
             sticker_id,
         } => {
             let clip_id = project.alloc_id("clip");
+            let ripple = project.ripple_enabled;
             let track = project
                 .find_track_mut(&track_id)
                 .ok_or_else(|| format!("Track not found: {track_id}"))?;
@@ -337,7 +338,7 @@ fn apply_command_to_project(project: &mut Project, cmd: EditCommand) -> Result<(
                 clip.sticker_id = Some(s);
             }
             track.clips.push(clip);
-            if track.kind == TrackKind::MainVideo && project.ripple_enabled {
+            if track.kind == TrackKind::MainVideo && ripple {
                 track.repack_ripple();
             } else {
                 track.sort_clips();

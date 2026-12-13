@@ -10,7 +10,9 @@ pub struct CpuSourceFrame<'a> {
     pub width: u32,
     pub height: u32,
     pub rgba: &'a [u8],
-    pub matte_alpha: Option<&'a [u8]>, // width * height 8-bit AI person cutout matte
+    pub matte_width: u32,
+    pub matte_height: u32,
+    pub matte_alpha: Option<&'a [u8]>, // matte_width * matte_height 8-bit AI person cutout matte
 }
 
 /// Deterministic RGBA8 software compositor.
@@ -204,11 +206,13 @@ fn composite_layer_cpu(
             }
 
             // AI Person Cutout matte
-            if layer.ai_cutout_enabled {
+            if layer.ai_cutout_enabled && src.matte_width > 0 && src.matte_height > 0 {
                 if let Some(matte) = src.matte_alpha {
-                    let mx = ((su * (src.width - 1) as f32).round() as usize).min(src.width as usize - 1);
-                    let my = ((sv * (src.height - 1) as f32).round() as usize).min(src.height as usize - 1);
-                    let midx = my * src.width as usize + mx;
+                    let mw = src.matte_width as usize;
+                    let mh = src.matte_height as usize;
+                    let mx = ((su * (mw - 1) as f32).round() as usize).min(mw - 1);
+                    let my = ((sv * (mh - 1) as f32).round() as usize).min(mh - 1);
+                    let midx = my * mw + mx;
                     if midx < matte.len() {
                         let m_val = matte[midx] as f32 / 255.0;
                         let feather = layer.ai_cutout_feather.clamp(0.001, 0.49);
@@ -375,11 +379,54 @@ mod tests {
         // Pure green source -> keyed out -> canvas blue shines through
         let green = vec![0u8, 255, 0, 255].repeat(16);
         let mut sources = HashMap::new();
-        sources.insert("c1".to_string(), CpuSourceFrame { width: 4, height: 4, rgba: &green, matte_alpha: None });
+        sources.insert(
+            "c1".to_string(),
+            CpuSourceFrame {
+                width: 4,
+                height: 4,
+                rgba: &green,
+                matte_width: 0,
+                matte_height: 0,
+                matte_alpha: None,
+            },
+        );
 
         let plan = p.evaluate_frame(500_000);
         let out = render_frame_cpu(&plan, &sources, &HashMap::new(), 4, 4);
         assert_eq!(&out[0..4], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn cpu_compositor_scales_lower_res_ai_matte() {
+        let mut p = Project::new("p", "MatteScaleTest", AspectRatio::Square1x1, 0);
+        p.background_color_argb = 0xFF0000FF; // blue background
+        let mut clip = Clip::new_media("c1", ClipMediaKind::Video, None, "Subject", 0, 1_000_000);
+        clip.ai_cutout_enabled = true;
+        clip.ai_cutout_feather = 0.05;
+        p.tracks[0].clips.push(clip);
+
+        // 4x4 solid red source with a 2x2 matte (left half opaque 255, right half transparent 0)
+        let red = vec![255u8, 0, 0, 255].repeat(16);
+        let matte = vec![255u8, 0, 255, 0];
+        let mut sources = HashMap::new();
+        sources.insert(
+            "c1".to_string(),
+            CpuSourceFrame {
+                width: 4,
+                height: 4,
+                rgba: &red,
+                matte_width: 2,
+                matte_height: 2,
+                matte_alpha: Some(&matte),
+            },
+        );
+
+        let plan = p.evaluate_frame(500_000);
+        let out = render_frame_cpu(&plan, &sources, &HashMap::new(), 4, 4);
+        // Top-left pixel (x=0, y=0) -> matte 255 -> red
+        assert_eq!(&out[0..4], &[255, 0, 0, 255]);
+        // Top-right pixel (x=3, y=0) -> matte 0 -> blue background
+        assert_eq!(&out[12..16], &[0, 0, 255, 255]);
     }
 
     #[test]

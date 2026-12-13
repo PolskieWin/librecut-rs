@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import org.libre.cut.engine.ai.PersonCutoutEngine
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -87,7 +88,7 @@ class HardwareExporter(
     }
 
     suspend fun exportProject(
-        engineHandle: Long,
+        projectFilePath: String,
         project: ProjectModel,
         config: ExportConfig,
         gpuSelection: GpuSelectionResult,
@@ -111,10 +112,31 @@ class HardwareExporter(
         val tmpFile = File(context.cacheDir, "export_${System.currentTimeMillis()}.mp4")
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
+        var exportHandle = 0L
+        var cutoutEngine: PersonCutoutEngine? = null
         val rendererHost = VideoRendererHost(context)
         val startWallMs = System.currentTimeMillis()
 
         return@withContext try {
+            exportHandle = NativeEngine.openProject(projectFilePath)
+            if (exportHandle <= 0L) {
+                throw IllegalStateException("Failed to open saved project for background export")
+            }
+
+            // Preload all .cube LUTs referenced by clips into this isolated native handle
+            val loadedLutSizes = HashMap<String, Int>()
+            preloadProjectLuts(exportHandle, project, loadedLutSizes)
+
+            // Lazily spin up an isolated PersonCutoutEngine only when any clip uses AI cutout
+            if (project.tracks.any { track -> track.clips.any { it.aiCutoutEnabled } }) {
+                val engine = PersonCutoutEngine(context)
+                if (engine.isModelInstalled) {
+                    cutoutEngine = engine
+                } else {
+                    engine.close()
+                }
+            }
+
             val format = MediaFormat.createVideoFormat(mime, outW, outH).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, (config.bitrateMbps.coerceIn(2f, 60f) * 1_000_000f).toInt())
@@ -130,13 +152,14 @@ class HardwareExporter(
             val exportSelection = gpuSelection.copy(
                 fallbackChain = listOf(GraphicsBackend.OPENGL_ES, GraphicsBackend.CPU_FALLBACK)
             )
-            rendererHost.attachSurface(engineHandle, inputSurface, outW, outH, exportSelection)
+            rendererHost.attachSurface(exportHandle, inputSurface, outW, outH, exportSelection)
 
             muxer = MediaMuxer(tmpFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var trackIndex = -1
             var muxerStarted = false
             val info = MediaCodec.BufferInfo()
             val frameStepUs = 1_000_000L / fps
+            var encodedFrames = 0L
 
             for (frameIdx in 0 until totalFrames) {
                 coroutineContext.ensureActive()
@@ -144,14 +167,22 @@ class HardwareExporter(
                     throw InterruptedException("Export cancelled by user")
                 }
                 val timeUs = frameIdx * frameStepUs
-                val plan = NativeEngine.evaluateDrawPlan(engineHandle, timeUs).getOrNull()
+                val plan = NativeEngine.evaluateDrawPlan(exportHandle, timeUs).getOrNull()
                 if (plan != null) {
                     val layerBitmaps = HashMap<String, Bitmap>()
                     val outgoingBitmaps = HashMap<String, Bitmap>()
+                    val matteMaps = HashMap<String, Pair<Int, Pair<Int, ByteArray>>>()
                     for (layer in plan.layers) {
                         val clip = findClip(project, layer.clipId) ?: continue
                         val bmp = resolveLayerBitmap(clip, layer, outW, outH)
-                        if (bmp != null) layerBitmaps[layer.clipId] = bmp
+                        if (bmp != null) {
+                            layerBitmaps[layer.clipId] = bmp
+                            if (clip.aiCutoutEnabled && cutoutEngine != null) {
+                                cutoutEngine.computeAlphaMatte(bmp).getOrNull()?.let { matte ->
+                                    matteMaps[layer.clipId] = matte
+                                }
+                            }
+                        }
                         val outId = layer.outgoingClipId
                         if (outId != null && layer.outgoingSourceUri != null) {
                             val outClip = findClip(project, outId)
@@ -169,19 +200,20 @@ class HardwareExporter(
                     }
 
                     rendererHost.renderFrame(
-                        engineHandle = engineHandle,
+                        engineHandle = exportHandle,
                         timeUs = timeUs,
                         plan = plan,
                         layerBitmaps = layerBitmaps,
                         outgoingBitmaps = outgoingBitmaps,
-                        matteAlphaMaps = emptyMap(),
+                        matteAlphaMaps = matteMaps,
                         lutResolver = { lutId ->
-                            NativeEngine.nativePackLutStrip(engineHandle, lutId)?.let { 17 to it }
+                            val size = loadedLutSizes[lutId] ?: 17
+                            NativeEngine.nativePackLutStrip(exportHandle, lutId)?.let { size to it }
                         },
                     )
                 }
 
-                // Drain encoded output buffers
+                // Drain encoded output buffers with strictly monotonic presentation timestamps
                 while (true) {
                     val idx = encoder.dequeueOutputBuffer(info, 5_000)
                     if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -193,7 +225,7 @@ class HardwareExporter(
                         if (buf != null && info.size > 0 && muxerStarted && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
-                            info.presentationTimeUs = timeUs
+                            info.presentationTimeUs = encodedFrames++ * frameStepUs
                             muxer.writeSampleData(trackIndex, buf, info)
                         }
                         encoder.releaseOutputBuffer(idx, false)
@@ -230,6 +262,7 @@ class HardwareExporter(
                     if (buf != null && info.size > 0 && muxerStarted && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                         buf.position(info.offset)
                         buf.limit(info.offset + info.size)
+                        info.presentationTimeUs = encodedFrames++ * frameStepUs
                         muxer.writeSampleData(trackIndex, buf, info)
                     }
                     encoder.releaseOutputBuffer(idx, false)
@@ -248,7 +281,9 @@ class HardwareExporter(
             encoder = null
 
             val savedUri = publishToGallery(tmpFile, config.outputFileName)
-            tmpFile.delete()
+            if (savedUri.scheme == "content") {
+                tmpFile.delete()
+            }
             onProgress(
                 ExportProgress(
                     fraction = 1f,
@@ -273,9 +308,36 @@ class HardwareExporter(
             )
             Result.failure(t)
         } finally {
+            try { rendererHost.detachSurface() } catch (_: Throwable) {}
+            try { cutoutEngine?.close() } catch (_: Throwable) {}
+            if (exportHandle > 0L) {
+                NativeEngine.destroyProject(exportHandle)
+                exportHandle = 0L
+            }
             try { encoder?.stop() } catch (_: Throwable) {}
             try { encoder?.release() } catch (_: Throwable) {}
             try { muxer?.release() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun preloadProjectLuts(
+        handle: Long,
+        project: ProjectModel,
+        loadedLutSizes: MutableMap<String, Int>,
+    ) {
+        val lutIds = project.tracks
+            .flatMap { it.clips }
+            .mapNotNull { it.color.lutId }
+            .distinct()
+        for (lutId in lutIds) {
+            if (loadedLutSizes.containsKey(lutId)) continue
+            try {
+                val text = context.assets.open("luts/$lutId.cube").bufferedReader().use { it.readText() }
+                val size = NativeEngine.loadLutCube(handle, lutId, text).getOrDefault(17)
+                loadedLutSizes[lutId] = size
+            } catch (_: Throwable) {
+                // Skip unavailable LUT asset gracefully
+            }
         }
     }
 

@@ -144,7 +144,7 @@ vec3 blendColor(vec3 base, vec3 top, int mode) {
 }
 
 void main() {
-    vec4 dst = texture(uBaseTex, vUv);
+    vec4 dst = texture(uBaseTex, vec2(vUv.x, 1.0 - vUv.y));
     vec2 centered = vUv - 0.5 - uTransform0.xy;
 
     int fx = int(uEffectParams.x + 0.5);
