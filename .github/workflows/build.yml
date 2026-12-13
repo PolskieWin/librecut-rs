@@ -91,7 +91,7 @@ jobs:
           ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install \
             "ndk;27.2.12479018" \
             "cmake;3.22.1" \
-            "platforms;android-37.0" \
+            "platforms;android-37.1" \
             "build-tools;36.0.0"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> $GITHUB_ENV
 
@@ -201,7 +201,7 @@ jobs:
           ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install \
             "ndk;27.2.12479018" \
             "cmake;3.22.1" \
-            "platforms;android-37.0" \
+            "platforms;android-37.1" \
             "build-tools;36.0.0"
 
       - name: Enable KVM for Fast Android Emulator
