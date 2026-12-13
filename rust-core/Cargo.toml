@@ -1,0 +1,28 @@
+[package]
+name = "librecut-core"
+version = "1.0.0"
+edition = "2021"
+authors = ["PolskieWin", "LibreCut Contributors"]
+description = "100% local Rust video editing timeline, audio DSP, GPU driver prober, and dual Vulkan 1.1 + OpenGL ES 3.0 compositor core"
+license = "LGPL-3.0-only"
+
+[lib]
+name = "librecut_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = { version = "0.21.1", default-features = false }
+serde = { version = "1.0.215", features = ["derive"] }
+serde_json = "1.0.133"
+ash = { version = "0.38.0", default-features = false, features = ["loaded"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+# MUST remain unwind so std::panic::catch_unwind protects every JNI FFI boundary
+panic = "unwind"
+strip = true

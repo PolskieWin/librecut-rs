@@ -1,0 +1,84 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uFromTex;
+layout(binding = 1) uniform sampler2D uToTex;
+layout(binding = 2, rgba8) uniform writeonly image2D uDstImage;
+
+layout(push_constant) uniform TransitionPC {
+    int width;
+    int height;
+    int transitionId;
+    float progress;
+} pc;
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= pc.width || gid.y >= pc.height) return;
+
+    vec2 uv = (vec2(gid) + 0.5) / vec2(pc.width, pc.height);
+    float p = clamp(pc.progress, 0.0, 1.0);
+    vec4 col = vec4(0.0, 0.0, 0.0, 1.0);
+    int id = pc.transitionId;
+
+    if (id == 0) { // CrossDissolve
+        col = mix(texture(uFromTex, uv), texture(uToTex, uv), p);
+    } else if (id == 1) { // DipToBlack
+        col = (p < 0.5) ? texture(uFromTex, uv) * (1.0 - p * 2.0) : texture(uToTex, uv) * ((p - 0.5) * 2.0);
+        col.a = 1.0;
+    } else if (id == 2) { // DipToWhite
+        col = (p < 0.5) ? mix(texture(uFromTex, uv), vec4(1.0), p * 2.0) : mix(vec4(1.0), texture(uToTex, uv), (p - 0.5) * 2.0);
+    } else if (id == 3) { // SlideLeft
+        vec2 aUv = uv + vec2(p, 0.0);
+        vec2 bUv = uv - vec2(1.0 - p, 0.0);
+        col = (aUv.x <= 1.0) ? texture(uFromTex, aUv) : texture(uToTex, bUv);
+    } else if (id == 4) { // SlideRight
+        vec2 aUv = uv - vec2(p, 0.0);
+        vec2 bUv = uv + vec2(1.0 - p, 0.0);
+        col = (aUv.x >= 0.0) ? texture(uFromTex, aUv) : texture(uToTex, bUv);
+    } else if (id == 5) { // SlideUp
+        vec2 aUv = uv + vec2(0.0, p);
+        vec2 bUv = uv - vec2(0.0, 1.0 - p);
+        col = (aUv.y <= 1.0) ? texture(uFromTex, aUv) : texture(uToTex, bUv);
+    } else if (id == 6) { // SlideDown
+        vec2 aUv = uv - vec2(0.0, p);
+        vec2 bUv = uv + vec2(0.0, 1.0 - p);
+        col = (aUv.y >= 0.0) ? texture(uFromTex, aUv) : texture(uToTex, bUv);
+    } else if (id == 7) { // ZoomIn
+        vec2 aUv = (uv - 0.5) / (1.0 + p * 0.85) + 0.5;
+        vec2 bUv = (uv - 0.5) * (1.85 - p * 0.85) + 0.5;
+        col = mix(texture(uFromTex, clamp(aUv, 0.0, 1.0)), texture(uToTex, clamp(bUv, 0.0, 1.0)), smoothstep(0.2, 0.8, p));
+    } else if (id == 8) { // ZoomOut
+        vec2 aUv = (uv - 0.5) * (1.0 + p * 0.85) + 0.5;
+        vec2 bUv = (uv - 0.5) / (1.85 - p * 0.85) + 0.5;
+        col = mix(texture(uFromTex, clamp(aUv, 0.0, 1.0)), texture(uToTex, clamp(bUv, 0.0, 1.0)), smoothstep(0.2, 0.8, p));
+    } else if (id == 9) { // WhipBlur
+        float blur = sin(p * 3.14159265) * 0.035;
+        vec4 a = (texture(uFromTex, uv + vec2(p, 0.0)) + texture(uFromTex, uv + vec2(p + blur, 0.0)) + texture(uFromTex, uv + vec2(p - blur, 0.0))) / 3.0;
+        vec4 b = (texture(uToTex, uv - vec2(1.0 - p, 0.0)) + texture(uToTex, uv - vec2(1.0 - p + blur, 0.0)) + texture(uToTex, uv - vec2(1.0 - p - blur, 0.0))) / 3.0;
+        col = (uv.x + p <= 1.0) ? a : b;
+    } else if (id == 10) { // GlitchCut
+        float band = floor(uv.y * 18.0);
+        float jitter = (hash12(vec2(band, floor(p * 20.0))) - 0.5) * 0.14 * sin(p * 3.14159265);
+        vec2 jUv = clamp(uv + vec2(jitter, 0.0), 0.0, 1.0);
+        col = (p < 0.5) ? texture(uFromTex, jUv) : texture(uToTex, jUv);
+    } else if (id == 11) { // Wipe
+        float edge = smoothstep(p - 0.03, p + 0.03, uv.x);
+        col = mix(texture(uToTex, uv), texture(uFromTex, uv), edge);
+    } else { // Spin (12)
+        float angle = sin(p * 3.14159265) * 3.14159265;
+        float cs = cos(angle);
+        float sn = sin(angle);
+        vec2 d = uv - 0.5;
+        vec2 rUv = clamp(vec2(d.x * cs - d.y * sn, d.x * sn + d.y * cs) + 0.5, 0.0, 1.0);
+        col = mix(texture(uFromTex, rUv), texture(uToTex, rUv), p);
+    }
+
+    imageStore(uDstImage, gid, col);
+}
