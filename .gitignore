@@ -1,0 +1,31 @@
+# Build outputs
+/build/
+/app/build/
+/.gradle/
+/release-apks/
+local.properties
+*.iml
+.idea/
+.cxx/
+
+# Rust build artifacts & compiled JNI libs
+/rust-core/target/
+/app/src/main/jniLibs/
+/app/src/debug/jniLibs/
+/app/src/release/jniLibs/
+/app/src/main/assets/shaders/spirv/
+
+# Large AI model weights (fetched & SHA-256 verified in CI or on-demand in lite)
+/app/src/full/assets/models/
+/app/src/main/assets/models/
+*.bin
+*.onnx
+!gradle/wrapper/gradle-wrapper.jar
+
+# Vendored whisper.cpp source fetched in CI
+/native-whisper/whisper.cpp/
+
+# OS / Editor
+.DS_Store
+*.swp
+*~
